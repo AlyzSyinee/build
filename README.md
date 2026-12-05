@@ -1,87 +1,57 @@
-# UCHIHA NIGHT Build System — Full Edition
+# UCHIHA NIGHT — No-Worker Flutter Build System
 
-This repository contains the Vercel frontend/API, Cloudflare Worker + R2 storage service, and GitHub Actions Flutter/Gradle build engine.
+This is a combined repository: Vercel build dashboard + the Flutter app in `UCHIHA_NIGHT/` + GitHub Actions workflow. It does **not** use Cloudflare Worker, R2, KV, or any Worker secret.
 
-## Architecture
+## 1. Upload this complete folder to one GitHub repository
 
-Browser → Vercel API (private GitHub token) → Cloudflare Worker/R2 → GitHub Actions (Flutter stable + JDK 17 + Gradle) → GitHub Release APK/AAB → Worker job status → Browser console.
+Upload the contents of this folder to the repository root, including the hidden `.github` folder. Keep this structure:
 
-The GitHub token is used only by Vercel serverless functions. Never expose it as a `VITE_` variable or in browser code.
-
-## 1. Deploy the GitHub build runner repository
-
-Create a GitHub repository for this complete project. Push all files to its `main` branch.
-
-In GitHub repository Settings → Actions → General:
-- Allow GitHub Actions.
-- Workflow permissions: **Read and write permissions** (needed to create Release assets).
-- Allow actions used by this workflow, including `actions/checkout`, `actions/setup-java`, `subosito/flutter-action`, `actions/upload-artifact`, `softprops/action-gh-release`.
-
-Add GitHub Actions repository secrets:
-- `WORKER_URL` = `https://proxy.alyzsaderz.workers.dev`
-- `WORKER_INTERNAL_SECRET` = same value as Vercel `WORKER_INTERNAL_SECRET`.
-
-The workflow is `.github/workflows/flutter-android.yml`. It accepts workflow_dispatch inputs and runs the actual Flutter/Gradle compiler. APK/AAB is uploaded as a GitHub Actions artifact and published as a GitHub Release asset. For private repositories, the release asset download requires GitHub authentication.
-
-## 2. Cloudflare Worker setup
-
-Create an R2 bucket named `uchiha-night-builds` and a KV namespace. Copy its namespace ID into `worker/wrangler.toml`.
-
-From the `worker` directory:
-```bash
-npm install -g wrangler
-wrangler login
-wrangler secret put UPLOAD_SIGNING_SECRET
-wrangler secret put WORKER_INTERNAL_SECRET
-wrangler deploy
-```
-Both secrets must match the corresponding Vercel environment variables. Set `ALLOWED_ORIGIN` in `wrangler.toml` to the deployed Vercel domain. Bindings are named `BUILDS` (R2) and `JOBS` (KV).
-
-Worker routes:
-- `GET /health`
-- `POST /upload` — one-time signed ticket + multipart ZIP, writes to R2.
-- `GET /jobs/:id` — public opaque job status/events.
-- `PUT /internal/jobs/:id` — initialize job, protected by internal secret.
-- `POST /internal/jobs/:id/events` — append build event/update state, protected.
-- `GET /internal/download/:id` — download source ZIP for GitHub runner, protected.
-
-Deploy:
-```bash
-cd worker
-wrangler deploy
+```text
+repo-root/
+  .github/workflows/uchiha-night-build.yml
+  api/build.js
+  api/status.js
+  api/logs.js
+  src/
+  UCHIHA_NIGHT/pubspec.yaml
+  UCHIHA_NIGHT/lib/
+  UCHIHA_NIGHT/android/
+  index.html
+  package.json
 ```
 
-## 3. Vercel deployment
+Set the repository default branch to `main` (or change `GITHUB_REF`). The workflow builds the source already committed under `UCHIHA_NIGHT/`; this dashboard does not upload arbitrary ZIP files.
 
-Import this repository into Vercel. Framework: Vite. Build command: `npm run build`. Output: `dist`.
+## 2. GitHub token
 
-Set these Environment Variables in Vercel Project → Settings → Environment Variables:
+Create a Fine-grained Personal Access Token limited to this repository with:
+- Actions: Read and write
+- Contents: Read-only
+- Metadata: Read-only
 
-| Variable | Value |
-|---|---|
-| `GITHUB_TOKEN` | Fine-grained PAT with Actions: Read and write, Contents: Read and write, Metadata: Read |
-| `GITHUB_OWNER` | GitHub owner/org |
-| `GITHUB_REPO` | Repository containing this workflow |
-| `GITHUB_WORKFLOW_FILE` | `flutter-android.yml` |
-| `GITHUB_REF` | `main` |
-| `WORKER_URL` | `https://proxy.alyzsaderz.workers.dev` |
-| `WORKER_INTERNAL_SECRET` | same as Worker secret |
-| `UPLOAD_SIGNING_SECRET` | same as Worker secret |
-| `VITE_WORKER_URL` | Worker public URL (not secret) |
+The token stays server-side in Vercel. Never put it in frontend code or a `VITE_` variable.
 
-Redeploy after changing env vars.
+## 3. Deploy the same repository to Vercel
 
-## 4. Build
+Import this GitHub repository into Vercel. Framework preset: Vite. Build command: `npm run build`. Output directory: `dist`.
 
-Open the Vercel website, choose a Flutter ZIP, select APK/AAB and Release/Debug, then press Start GitHub build.
+Add these Vercel Environment Variables:
+- `GITHUB_TOKEN` = your fine-grained token
+- `GITHUB_OWNER` = GitHub username or organization
+- `GITHUB_REPO` = repository name
+- `GITHUB_WORKFLOW_FILE` = `uchiha-night-build.yml`
+- `GITHUB_REF` = `main`
 
-The browser requests a short-lived upload ticket from Vercel. It uploads the ZIP directly to Worker/R2, then Vercel dispatches GitHub Actions. The UI polls actual Worker job events. The workflow compiles with Flutter and Gradle, publishes the artifact, and reports the result.
+Redeploy after saving the variables.
 
-## 5. Important production notes
+## 4. Run a build
 
-- Worker R2/KV binding setup is required; the Worker cannot run until those bindings exist.
-- Worker upload limit defaults to 100 MB; change `MAX_UPLOAD_BYTES` if your Cloudflare plan/limits support larger uploads.
-- A debug/release build works with the supplied Android signing configuration, but release is currently debug-signed in the source Gradle config. Configure a proper Android upload keystore in GitHub Secrets before distributing a production release.
-- GitHub Releases from private repositories are not anonymous download links.
-- The `GITHUB_TOKEN` never belongs in frontend code.
-- The current Flutter project documents an existing NexaDev proxy path `/proxy?url=...`; that proxy does not compile Flutter. This repository's Worker build-storage API is separate from that legacy endpoint.
+Open the Vercel website, choose APK or AAB and Debug or Release, then click Start Flutter build. The dashboard dispatches the workflow and polls GitHub Actions for the run state and job-step progress. Open the run page and download the file from its **Artifacts** section.
+
+## Notes
+
+- No Cloudflare account or Worker setup is needed.
+- GitHub Actions usage is subject to the current plan's included minutes and storage limits. GitHub may require billing details after free quotas are exceeded.
+- Release builds are not production-signed unless you configure your own Android upload keystore and signing secrets. Debug builds are suitable for testing.
+- Artifact retention is set to 7 days.
+- `api/logs.js` exposes job/step status summaries. Full command output is available on the GitHub Actions run page.
